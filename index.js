@@ -58,6 +58,21 @@ const SINK_DEFINITIONS = [
     sink: 'srcdoc',
     hook: 'createHTML',
     re: /(?:\bsrcdoc\s*=(?!=)|\bsetAttribute\(\s*['"]srcdoc['"])/g
+  },
+  {
+    sink: 'setHTMLUnsafe',
+    hook: 'createHTML',
+    re: /\bsetHTMLUnsafe\s*\(/g
+  },
+  {
+    sink: 'parseHTMLUnsafe',
+    hook: 'createHTML',
+    re: /\bparseHTMLUnsafe\s*\(/g
+  },
+  {
+    sink: 'createContextualFragment',
+    hook: 'createHTML',
+    re: /\bcreateContextualFragment\s*\(/g
   }
 ];
 
@@ -117,6 +132,92 @@ function paramNames (fnNode) {
   }).filter(Boolean);
 }
 
+/** Global objects that can hold the `trustedTypes` factory. */
+const GLOBAL_OBJECTS = ['window', 'self', 'globalThis', 'top', 'parent', 'frames'];
+
+/**
+ * Name of a MemberExpression property when it is a plain identifier or a
+ * string literal (`o.p` or `o['p']`).
+ * 
+ * @param {Object} member - MemberExpression node
+ * @returns {String|null} The property name, or null when dynamic.
+ */
+function memberPropertyName (member) {
+  if (!member.computed && member.property?.type === 'Identifier') return member.property.name;
+  return member.computed ? literalString(member.property) : null;
+}
+
+/**
+ * True when the node evaluates to the Trusted Types factory: the bare
+ * `trustedTypes` global, a global-object access (`window.trustedTypes`,
+ * `globalThis['trustedTypes']`), or a known alias of either
+ * (`const tt = window.trustedTypes`). Wrapping `x ?? y` / `x || y` / `(x)`
+ * forms are followed.
+ * 
+ * @param {Object} node - AST node
+ * @param {Set<String>} aliases - Identifier names known to hold the factory.
+ * @returns {Boolean} True if the node is the factory.
+ */
+function isTrustedTypesFactory (node, aliases) {
+  if (!node) return false;
+  if (node.type === 'Identifier') return node.name === 'trustedTypes' || aliases.has(node.name);
+  if (node.type === 'ChainExpression') return isTrustedTypesFactory(node.expression, aliases);
+  if (node.type === 'LogicalExpression') {
+    return isTrustedTypesFactory(node.left, aliases) || isTrustedTypesFactory(node.right, aliases);
+  }
+  if (node.type === 'MemberExpression') {
+    return memberPropertyName(node) === 'trustedTypes' &&
+      node.object?.type === 'Identifier' && GLOBAL_OBJECTS.includes(node.object.name);
+  }
+  return false;
+}
+
+/**
+ * Collect identifier names bound to the Trusted Types factory, or to its
+ * createPolicy method (`const { createPolicy } = trustedTypes`). Not scope
+ * aware on purpose: an over-broad alias can only report more, never fewer.
+ * 
+ * @param {Object} ast - Program AST
+ * @returns {Object} { factories: Set<String>, createPolicyFns: Set<String> }
+ */
+function collectAliases (ast) {
+  const factories = new Set();
+  const createPolicyFns = new Set();
+
+  const bind = (id, init) => {
+    if (!id || !init) return;
+    if (id.type === 'Identifier' && isTrustedTypesFactory(init, factories)) {
+      factories.add(id.name);
+    } else if (id.type === 'ObjectPattern' && isTrustedTypesFactory(init, factories)) {
+      for (const prop of id.properties) {
+        const key = prop.key?.type === 'Identifier' ? prop.key.name : literalString(prop.key);
+        const value = prop.value?.type === 'AssignmentPattern' ? prop.value.left : prop.value;
+        if (key === 'createPolicy' && value?.type === 'Identifier') createPolicyFns.add(value.name);
+      }
+    } else if (id.type === 'Identifier' && init.type === 'MemberExpression' &&
+        memberPropertyName(init) === 'createPolicy' && isTrustedTypesFactory(init.object, factories)) {
+      createPolicyFns.add(id.name);
+    }
+  };
+
+  // repeat so aliases of aliases resolve regardless of declaration order
+  for (let pass = 0; pass < 3; pass++) {
+    const walk = node => {
+      if (!node || typeof node.type !== 'string') return;
+      if (node.type === 'VariableDeclarator') bind(node.id, node.init);
+      if (node.type === 'AssignmentExpression' && node.operator === '=') bind(node.left, node.right);
+      for (const key of Object.keys(node)) {
+        if (key === 'type') continue;
+        const child = node[key];
+        if (Array.isArray(child)) child.forEach(walk);
+        else if (child && typeof child.type === 'string') walk(child);
+      }
+    };
+    walk(ast);
+  }
+  return { factories, createPolicyFns };
+}
+
 /**
  * Resolve the policy name(s) of createPolicy() calls in a source string using
  * AST analysis. Handles: literal names, identifiers bound to string constants,
@@ -144,6 +245,7 @@ function resolvePolicyNames (source) {
   }
 
   // per-identifier binding maps, keyed by the identifier node itself
+  const aliases = collectAliases(ast);
   const encConst = new Map(); // Identifier node -> string constant value
   const encParamFn = new Map(); // Identifier node -> innermost fn name declaring it as param
   const callSites = new Map(); // callee name -> Array<first-arg nodes>
@@ -158,8 +260,10 @@ function resolvePolicyNames (source) {
         callSites.get(node.callee.name).push(node.arguments[0]);
       }
       if (node.callee?.type === 'MemberExpression' &&
-          node.callee.object?.type === 'Identifier' && node.callee.object.name === 'trustedTypes' &&
-          node.callee.property?.type === 'Identifier' && node.callee.property.name === 'createPolicy') {
+          memberPropertyName(node.callee) === 'createPolicy' &&
+          isTrustedTypesFactory(node.callee.object, aliases.factories)) {
+        createPolicyArgs.push(node.arguments[0]);
+      } else if (node.callee?.type === 'Identifier' && aliases.createPolicyFns.has(node.callee.name)) {
         createPolicyArgs.push(node.arguments[0]);
       }
     }
