@@ -144,6 +144,30 @@ test('resolves names through nested function params without cross-scope false po
   assert.equal(report.cspDirective, 'trusted-types default editable-object');
 });
 
+test('detects createPolicy through global-object, optional, computed and alias forms', () => {
+  const detect = src => extractTrustedTypesSources([src]).detectedPolicyNames;
+  assert.deepEqual(detect("window.trustedTypes.createPolicy('a', {});"), ['a']);
+  assert.deepEqual(detect("globalThis['trustedTypes']?.createPolicy('b', {});"), ['b']);
+  assert.deepEqual(detect("self.trustedTypes['createPolicy']('c', {});"), ['c']);
+  assert.deepEqual(detect("const tt = window.trustedTypes; const p = tt.createPolicy('d', {});"), ['d']);
+  assert.deepEqual(detect("const tt = window.trustedTypes ?? null; tt?.createPolicy('e', {});"), ['e']);
+  assert.deepEqual(detect("const { createPolicy } = window.trustedTypes; createPolicy('f', {});"), ['f']);
+  assert.deepEqual(detect("const cp = trustedTypes.createPolicy; cp('g', {});"), ['g']);
+});
+
+test('does not treat unrelated createPolicy calls as Trusted Types policies', () => {
+  const report = extractTrustedTypesSources(["other.createPolicy('x', {}); foo.trustedTypes.createPolicy('y', {});"]);
+  assert.deepEqual(report.detectedPolicyNames, []);
+});
+
+test('detects setHTMLUnsafe, parseHTMLUnsafe and createContextualFragment sinks', () => {
+  const report = extractTrustedTypesSources([
+    "el.setHTMLUnsafe(s); Document.parseHTMLUnsafe(s); range.createContextualFragment(s);"
+  ]);
+  assert.deepEqual(report.sinks.map(s => s.sink), ['setHTMLUnsafe', 'parseHTMLUnsafe', 'createContextualFragment']);
+  assert.equal(report.requiredHooks.createHTML, true);
+});
+
 test('accepts a string or array policyNames and dedupes', () => {
   const single = extractTrustedTypesSources(['x'], { policyNames: 'custom' });
   assert.equal(single.cspDirective, 'trusted-types custom');

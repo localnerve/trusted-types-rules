@@ -82,7 +82,8 @@ html = html.replace(/trusted-types [^;']+/g, report.cspDirective);
 ### What is detected
 
 - **Markup sinks** (`createHTML`): `innerHTML`, `outerHTML`, `insertAdjacentHTML`,
-  `document.write`/`writeln`, `srcdoc` attribute.
+  `document.write`/`writeln`, `srcdoc` attribute, `setHTMLUnsafe`,
+  `parseHTMLUnsafe`, `createContextualFragment`.
 - **Code execution sinks** (`createScript` or the CSP `trusted-types-eval`
   keyword): `eval()`, `new Function()`.
 - **Script URL patterns** (`createScriptURL`): `createElement('script')`,
@@ -90,6 +91,7 @@ html = html.replace(/trusted-types [^;']+/g, report.cspDirective);
 - **Web components**: every `customElements.define('<tag>', ...)` tag, so new
   components added to the site are automatically part of the audit.
 - **Existing policies**: `trustedTypes.createPolicy('name', { ... })` registrations
+  (including `window.trustedTypes`, aliases and optional chaining)
   and which hooks (`createHTML`, `createScriptURL`, `createScript`) they define.
 
 ### Policy name resolution (AST)
@@ -107,6 +109,13 @@ the innermost binding at its own position, so minified single-letter name reuse
 across scopes cannot false-match):
 
 - string literals: `trustedTypes.createPolicy('my-name', ...)`
+- the factory reached through a global object (`window.`, `self.`, `globalThis.`,
+  `top.`, `parent.`), optional chaining, or a computed key
+  (`globalThis['trustedTypes']?.createPolicy(...)`)
+- aliases of the factory or of the method (`const tt = window.trustedTypes;
+  tt.createPolicy(...)`, `const { createPolicy } = trustedTypes`,
+  `const cp = trustedTypes.createPolicy`). Alias tracking is deliberately not
+  scope aware, so it can only over-report.
 - hoisted string constants: `const r = "my-name"; f(r)`
 - parameters passed through nested function call chains (bounded depth, cycle-safe)
 
