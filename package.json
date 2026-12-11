@@ -1,6 +1,6 @@
 {
   "name": "@localnerve/trusted-types-rules",
-  "version": "1.2.0",
+  "version": "1.2.1",
   "description": "Compute Content-Security-Policy trusted-types rules and audit injection sinks from JavaScript sources, including web components.",
   "main": "index.js",
   "type": "module",
@@ -50,14 +50,14 @@
   ],
   "devDependencies": {
     "@eslint/js": "^10.0.1",
-    "eslint": "^10.15.0",
-    "globals": "^17.14.0"
+    "eslint": "^10.16.0",
+    "globals": "^17.15.0"
   },
   "dependencies": {
-    "acorn": "^8.19.0",
+    "acorn": "^8.19.2",
     "acorn-walk": "^8.3.5"
   },
   "overrides": {
-    "minimatch": "^11.0.9"
+    "minimatch": "^11.0.12"
   }
 }
